@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
-import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
 import { toCsv } from "@/domain/csv";
 import { validateCsv } from "@/domain/import-validator";
 
@@ -10,6 +11,147 @@ const ctx = vm.createContext({});
 vm.runInContext(readFileSync(path.resolve(import.meta.dirname, "../apps-script/Code.gs"), "utf8"), ctx);
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const gs = ctx as any;
+
+const loadServices = (services: Record<string, unknown>) => {
+  const records: Record<string, string> = {};
+  const documentProperties = {
+    getProperties: () => ({ ...records }),
+    setProperty: (key: string, value: string) => { records[key] = value; },
+    deleteProperty: (key: string) => { delete records[key]; },
+  };
+  const context = vm.createContext({
+    PropertiesService: { getDocumentProperties: () => documentProperties },
+    ...services,
+    Utilities: {
+      DigestAlgorithm: { SHA_256: "sha256" }, Charset: { UTF_8: "utf8" },
+      computeDigest: (_algorithm: string, text: string) => [...createHash("sha256").update(text).digest()],
+      ...(services.Utilities as object),
+    },
+  });
+  vm.runInContext(readFileSync(path.resolve(import.meta.dirname, "../apps-script/Code.gs"), "utf8"), context);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return context as any;
+};
+
+describe("Apps Script 503 重試與草稿複核", () => {
+  const response = (code: number) => ({ getResponseCode: () => code, getContentText: () => JSON.stringify({ error: { message: "busy" } }) });
+
+  it("503 後恢復成功；其他錯誤不重試，持續過載最多四次請求", () => {
+    const fetch = vi.fn().mockReturnValueOnce(response(503)).mockReturnValueOnce(response(503)).mockReturnValue(response(200));
+    const sleep = vi.fn();
+    const app = loadServices({ UrlFetchApp: { fetch }, Utilities: { sleep } });
+    expect(app.fetchGeminiWithRetry_("url", {}).getResponseCode()).toBe(200);
+    expect(sleep.mock.calls).toEqual([[5000], [10000]]);
+    for (const code of [429, 400, 403]) {
+      fetch.mockReset().mockReturnValue(response(code));
+      sleep.mockClear();
+      expect(app.fetchGeminiWithRetry_("url", {}).getResponseCode()).toBe(code);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(sleep).not.toHaveBeenCalled();
+    }
+    fetch.mockReset().mockReturnValue(response(503));
+    sleep.mockClear();
+    expect(app.fetchGeminiWithRetry_("url", {}).getResponseCode()).toBe(503);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(sleep.mock.calls).toEqual([[5000], [10000], [20000]]);
+  });
+
+  const drafts = () => gs.buildRows(6, "中階", { groups: [p6Group(), p6Group("Other [1] [2] [3] [4].")] }, [], "2026-10-13", 30).rows;
+
+  it("每日只補審服務失敗草稿：答案不一致、未知原因與已編輯題目不重試", () => {
+    const app = loadServices({});
+    const rows = drafts();
+    const snapshot = [gs.COLUMNS, ...rows];
+    expect(app.automaticDraftIds_(snapshot)).toEqual({});
+    app.recordDraftReview_(rows, { note: "複核失敗，全部維持草稿：Gemini API 錯誤 503" });
+    const eligible = app.automaticDraftIds_(snapshot);
+    expect(app.selectDraftBatch(snapshot, 15, eligible).entries).toHaveLength(8);
+    app.recordDraftReview_(rows.slice(0, 4), { note: "複核不一致：P6-0001" });
+    expect(app.selectDraftBatch(snapshot, 15, app.automaticDraftIds_(snapshot)).entries).toHaveLength(4);
+    rows[4][5] = "edited";
+    expect(app.selectDraftBatch(snapshot, 15, app.automaticDraftIds_(snapshot)).entries).toHaveLength(0);
+    app.recordDraftReview_(rows, { note: "複核失敗，全部維持草稿：複核回傳的 JSON 缺少 answers" });
+    expect(app.automaticDraftIds_(snapshot)).toEqual({});
+    rows.forEach((r: string[]) => { r[13] = "已審核"; });
+    app.automaticDraftIds_(snapshot);
+    expect(app.PropertiesService.getDocumentProperties().getProperties()).toEqual({});
+  });
+
+  it("每日先補審再出題，補審失敗不阻止出題，關閉自動審核時不補審", () => {
+    const app = loadServices({});
+    const calls: string[] = [];
+    app.readSettings_ = () => ({ autoApprove: true, rotation: [5], difficulty: "中階", dailyCount: 10 });
+    app.today_ = () => "2026-10-13";
+    app.reviewDraftBatch_ = (automatic: boolean) => { expect(automatic).toBe(true); calls.push("review"); throw new Error("busy"); };
+    app.generateAndAppend_ = () => { calls.push("generate"); return "出題成功"; };
+    expect(app.dailyGenerate()).toContain("出題成功\n草稿補審失敗");
+    expect(calls).toEqual(["review", "generate"]);
+    calls.length = 0;
+    app.readSettings_ = () => ({ autoApprove: false, rotation: [5] });
+    expect(app.dailyGenerate()).toBe("出題成功");
+    expect(calls).toEqual(["generate"]);
+  });
+
+  it("選出完整題組並限制批次；混合狀態、缺題及錯誤欄位不納入", () => {
+    const rows = drafts();
+    const batch = gs.selectDraftBatch([gs.COLUMNS, ...rows], 5);
+    expect(batch.entries).toHaveLength(4);
+    expect(batch.entries.map((e: { rowNumber: number }) => e.rowNumber)).toEqual([2, 3, 4, 5]);
+    expect(batch.pending).toBe(4);
+    rows[0][13] = "已審核";
+    const mixed = gs.selectDraftBatch([gs.COLUMNS, ...rows], 15);
+    expect(mixed.entries).toHaveLength(4);
+    expect(mixed.skipped.join()).toContain("非草稿");
+    rows[4][13] = "退回";
+    expect(gs.selectDraftBatch([gs.COLUMNS, ...rows], 15).entries).toHaveLength(0);
+    expect(gs.selectDraftBatch([gs.COLUMNS, ...drafts().slice(1)], 15).entries).toHaveLength(4);
+    expect(() => gs.selectDraftBatch([["wrong"], ...rows], 15)).toThrow(/欄位/);
+  });
+
+  it("實際複核流程只更新通過題組的 N 欄，寫入題數為零並釋放鎖", () => {
+    const snapshot = [gs.COLUMNS, ...drafts()];
+    const setValue = vi.fn();
+    const getRangeList = vi.fn(() => ({ setValue }));
+    const appendRow = vi.fn();
+    const releaseLock = vi.fn();
+    const bank = { getDataRange: () => ({ getDisplayValues: () => snapshot }), getRangeList };
+    const app = loadServices({
+      SpreadsheetApp: { getActive: () => ({ getSheetByName: (name: string) => name === "題庫" ? bank : { appendRow } }) },
+      LockService: { getDocumentLock: () => ({ waitLock: vi.fn(), releaseLock }) },
+      Utilities: { formatDate: () => "2026-10-13 12:00:00" },
+    });
+    app.readSettings_ = () => ({ provider: "claude", model: "test" });
+    app.callClaude_ = () => JSON.stringify({ answers: snapshot.slice(1).map((r: string[]) => ({ id: r[0], answer: r[0] === "P6-0006" ? "B" : "A" })) });
+    expect(app.reviewDraftBatch_()).toContain("已審核 4、草稿 4");
+    expect(getRangeList).toHaveBeenCalledWith(["N2", "N3", "N4", "N5"]);
+    expect(setValue).toHaveBeenCalledWith("已審核");
+    expect(snapshot.slice(1).every((r: string[]) => r[13] === "草稿")).toBe(true);
+    expect(appendRow.mock.calls[0][0][5]).toBe(0);
+    app.callClaude_ = () => { throw new Error("503"); };
+    getRangeList.mockClear();
+    expect(app.reviewDraftBatch_()).toContain("複核失敗");
+    expect(getRangeList).not.toHaveBeenCalled();
+    expect(releaseLock).toHaveBeenCalledTimes(2);
+    let reads = 0;
+    bank.getDataRange = () => ({ getDisplayValues: () => ++reads === 1 ? snapshot : [gs.COLUMNS] });
+    expect(() => app.reviewDraftBatch_()).toThrow(/已變動/);
+    expect(getRangeList).not.toHaveBeenCalled();
+    expect(releaseLock).toHaveBeenCalledTimes(3);
+  });
+
+  it("出題與複核共用 Gemini 重試，失敗仍保留草稿", () => {
+    const fetch = vi.fn().mockReturnValue(response(503));
+    const app = loadServices({
+      UrlFetchApp: { fetch }, Utilities: { sleep: vi.fn() },
+      PropertiesService: { getScriptProperties: () => ({ getProperty: () => "synthetic-test-key" }) },
+      CacheService: { getScriptCache: () => ({ remove: vi.fn() }) },
+    });
+    const rows = drafts();
+    expect(app.verifyRows_({ provider: "gemini", model: "test" }, rows).note).toContain("已重試 3 次");
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(rows.every((r: string[]) => r[13] === "草稿")).toBe(true);
+  });
+});
 
 const q = (over: Record<string, unknown> = {}) => ({
   question: "The manager asked us to ------- the report by Friday.",

@@ -322,6 +322,43 @@ function parseYesNo(text, name) {
   throw new Error('「' + name + '」須為 是 或 否');
 }
 
+/** 從工作表選出完整草稿題組；保留原始列號，最多一批 15 題。 */
+function selectDraftBatch(values, limit, eligible) {
+  if (!values.length || COLUMNS.some(function (h, i) { return String(values[0][i]).trim() !== h; })) {
+    throw new Error('題庫欄位順序不符，請依 Code.gs 的 COLUMNS 檢查標題列');
+  }
+  var groups = {};
+  values.slice(1).forEach(function (row, index) {
+    if (!row.join('').trim()) return;
+    var key = Number(row[1]) === 5 ? 'row:' + index : 'group:' + row[3];
+    if (!groups[key]) groups[key] = [];
+    groups[key].push({ rowNumber: index + 2, row: row.slice() });
+  });
+  var entries = [], skipped = [], pending = 0;
+  Object.keys(groups).forEach(function (key) {
+    var group = groups[key];
+    if (!group.some(function (e) { return e.row[13] === '草稿'; })) return;
+    if (eligible && !group.every(function (e) { return eligible[e.row[0]]; })) return;
+    var part = Number(group[0].row[1]);
+    var info = PART_INFO[part];
+    var problem = !info ? '不支援的單元' : null;
+    if (group.some(function (e) { return e.row[13] !== '草稿' || Number(e.row[1]) !== part; })) problem = '題組含非草稿或不同單元';
+    if (info && group.length !== info.perGroup) problem = '題組題數不完整';
+    if (part !== 5 && (!group[0].row[3] || !group[0].row[4])) problem = '缺少題組編號或文章';
+    group.forEach(function (e, i) {
+      var r = e.row;
+      if (!r[0]) problem = '缺少題目編號';
+      var p = questionProblem(part, { question: r[5], a: r[6], b: r[7], c: r[8], d: r[9], answer: r[10], explanation: r[11] }, i);
+      if (p) problem = p;
+      if (i > 0 && r[4] && r[4] !== group[0].row[4]) problem = '題組文章不一致';
+    });
+    if (problem) { skipped.push(group[0].row[0] + '：' + problem); return; }
+    if (entries.length + group.length > limit) { pending += group.length; return; }
+    entries = entries.concat(group);
+  });
+  return { entries: entries, skipped: skipped, pending: pending };
+}
+
 /** 依日期決定今天出哪個 Part（台北日期，從 1970-01-01 起算的天數） */
 function rotationPart(rotation, dateStr) {
   var days = Math.floor(Date.parse(dateStr + 'T00:00:00Z') / 86400000);
@@ -371,6 +408,7 @@ function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('AI 出題')
     .addItem('出一批題目…', 'showGenerateDialog')
+    .addItem('重新審核既有草稿', 'reviewExistingDrafts')
     .addItem('立即執行一次每日出題', 'runDailyNow')
     .addSeparator()
     .addItem('開啟每天 06:00 自動出題', 'installDailyTrigger')
@@ -443,7 +481,7 @@ function resolveGeminiModel_(configured) {
   var cache = CacheService.getScriptCache();
   var cached = cache.get('gemini_model');
   if (cached) return cached;
-  var res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000', {
+  var res = fetchGeminiWithRetry_('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000', {
     headers: { 'x-goog-api-key': apiKey_('gemini') },
     muteHttpExceptions: true
   });
@@ -456,8 +494,17 @@ function resolveGeminiModel_(configured) {
   return model;
 }
 
+/** 只有 503 重試；最多四次請求，等待 5／10／20 秒。 */
+function fetchGeminiWithRetry_(url, options) {
+  for (var attempt = 0; attempt <= 3; attempt++) {
+    var res = UrlFetchApp.fetch(url, options);
+    if (res.getResponseCode() !== 503 || attempt === 3) return res;
+    Utilities.sleep(5000 * Math.pow(2, attempt));
+  }
+}
+
 function callGemini_(model, prompt, temperature) {
-  var res = UrlFetchApp.fetch(
+  var res = fetchGeminiWithRetry_(
     'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent',
     {
       method: 'post',
@@ -474,7 +521,7 @@ function callGemini_(model, prompt, temperature) {
   var body = res.getContentText();
   if (code !== 200) {
     CacheService.getScriptCache().remove('gemini_model'); // 模型可能已下架，下次重新挑選
-    throw new Error('Gemini API 錯誤 ' + code + '：' + apiErrorMessage(body));
+    throw new Error('Gemini API 錯誤 ' + code + (code === 503 ? '（已重試 3 次）' : '') + '：' + apiErrorMessage(body));
   }
   var data = JSON.parse(body);
   var cand = data.candidates && data.candidates[0];
@@ -535,6 +582,7 @@ function generateAndAppend_(mode, part, difficulty, requested) {
       var need = start + result.rows.length - 1 - sheet.getMaxRows();
       if (need > 0) sheet.insertRowsAfter(sheet.getMaxRows(), need + 100);
       sheet.getRange(start, 1, result.rows.length, COLUMNS.length).setValues(result.rows);
+      if (settings.autoApprove) recordDraftReview_(result.rows, review);
     }
     var drafts = result.rows.length - review.approved;
     var msg = settings.provider + '／' + settings.model +
@@ -571,11 +619,101 @@ function verifyRows_(settings, rows) {
   }
 }
 
+/** 手動重新複核一批草稿。只有通過的 status 會寫回，不重寫題目或版本。 */
+function reviewDraftBatch_(automatic) {
+  var lock = LockService.getDocumentLock();
+  lock.waitLock(30000);
+  try {
+    var settings = readSettings_();
+    var sheet = SpreadsheetApp.getActive().getSheetByName(SHEET_BANK);
+    var snapshot = sheet.getDataRange().getDisplayValues();
+    var eligible = automatic ? automaticDraftIds_(snapshot) : null;
+    var batch = selectDraftBatch(snapshot, 15, eligible);
+    if (!batch.entries.length) return '沒有可重新審核的完整草稿。' + (batch.skipped.length ? '\n略過：' + batch.skipped.join('；') : '');
+    if (settings.provider === 'gemini') settings.model = resolveGeminiModel_(settings.model);
+    var rows = batch.entries.map(function (e) { return e.row.slice(); });
+    var review = verifyRows_(settings, rows);
+    // 文件鎖無法阻止人工編輯；複核期間資料有變動時，整批不寫回。
+    if (JSON.stringify(sheet.getDataRange().getDisplayValues()) !== JSON.stringify(snapshot)) {
+      throw new Error('複核期間題庫已變動，本批不更新狀態，請重新執行');
+    }
+    var approvedCells = [];
+    rows.forEach(function (r, i) {
+      if (r[13] === '已審核') approvedCells.push('N' + batch.entries[i].rowNumber);
+    });
+    if (approvedCells.length) sheet.getRangeList(approvedCells).setValue('已審核');
+    recordDraftReview_(rows, review);
+    var message = '複核 ' + rows.length + ' 題：已審核 ' + review.approved + '、草稿 ' + (rows.length - review.approved) +
+      (review.note ? '｜' + review.note : '') + (batch.pending ? '｜尚有 ' + batch.pending + ' 題待處理，請再執行一次' : '') +
+      (batch.skipped.length ? '｜略過：' + batch.skipped.join('；') : '');
+    // 寫入題數為 0，避免重新審核占用每日新增題數上限。
+    log_(automatic ? '每日草稿補審' : '草稿複核', '5–7', '', rows.length, 0, 0, review.note.indexOf('複核失敗') === 0 ? '失敗' : '成功', message);
+    return message;
+  } catch (e) {
+    log_(automatic ? '每日草稿補審' : '草稿複核', '5–7', '', 0, 0, 0, '失敗', e.message);
+    throw e;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** 複核原因存在文件屬性，不增加題庫欄位。只自動重試 API 服務錯誤。 */
+function draftSignature_(row) {
+  var content = row.map(String);
+  content[13] = '';
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify(content), Utilities.Charset.UTF_8)
+    .map(function (b) { return ('0' + ((b + 256) % 256).toString(16)).slice(-2); }).join('');
+}
+
+function recordDraftReview_(rows, review) {
+  var props = PropertiesService.getDocumentProperties();
+  rows.forEach(function (r) {
+    var key = 'draft_review_v1_' + r[0];
+    if (r[13] !== '草稿') { props.deleteProperty(key); return; }
+    props.setProperty(key, JSON.stringify({
+      signature: draftSignature_(r),
+      retry: /^複核失敗/.test(review.note) && /API 錯誤 (429|500|502|503|504)/.test(review.note)
+    }));
+  });
+}
+
+function automaticDraftIds_(snapshot) {
+  var props = PropertiesService.getDocumentProperties();
+  var records = props.getProperties();
+  var eligible = {}, current = {};
+  snapshot.slice(1).forEach(function (r) {
+    var key = 'draft_review_v1_' + r[0];
+    if (r[13] !== '草稿') return;
+    current[key] = true;
+    if (!records[key]) return; // 原因不明的舊草稿交由手動複核。
+    var record;
+    try { record = JSON.parse(records[key]); } catch (e) { return; }
+    if (record.retry && record.signature === draftSignature_(r)) eligible[r[0]] = true;
+  });
+  Object.keys(records).forEach(function (key) {
+    if (key.indexOf('draft_review_v1_') === 0 && !current[key]) props.deleteProperty(key);
+  });
+  return eligible;
+}
+
+function reviewExistingDrafts() {
+  var message;
+  try { message = reviewDraftBatch_(); }
+  catch (e) { message = '重新審核失敗：' + e.message; }
+  // 先釋放鎖再顯示提示。
+  SpreadsheetApp.getUi().alert(message);
+}
+
 /** 時間觸發條件呼叫這個函式 */
 function dailyGenerate() {
   var s = readSettings_();
+  var supplement = '';
+  if (s.autoApprove) {
+    try { supplement = reviewDraftBatch_(true); }
+    catch (e) { supplement = '草稿補審失敗：' + e.message; }
+  }
   var part = rotationPart(s.rotation, today_());
-  return generateAndAppend_('每日自動', part, s.difficulty, s.dailyCount);
+  return generateAndAppend_('每日自動', part, s.difficulty, s.dailyCount) + (supplement ? '\n' + supplement : '');
 }
 
 function runDailyNow() {
@@ -626,6 +764,7 @@ function checkSetup() {
     lines.push('AI 服務：' + s.provider + '（模型 ' + model + '）');
     lines.push('每日：' + s.dailyCount + ' 題，難度 ' + s.difficulty + '，輪替 Part ' + s.rotation.join('、'));
     lines.push('自動審核：' + (s.autoApprove ? '是（AI 複核答案一致的題目直接寫成已審核）' : '否（新題目寫成草稿）'));
+    lines.push('每日草稿補審：' + (s.autoApprove ? '已開啟（出題前最多 15 題；僅重試服務失敗，答案不一致需人工檢查）' : '未開啟（請將自動審核設為是）'));
     lines.push('今天出 Part ' + rotationPart(s.rotation, today_()) + '；今天已寫入 ' + writtenToday_() + '／上限 ' + s.dailyCap + ' 題');
     lines.push('金鑰：' + (PropertiesService.getScriptProperties().getProperty(s.provider === 'claude' ? 'CLAUDE_API_KEY' : 'GEMINI_API_KEY') ? '已設定' : '未設定'));
   } catch (e) {
