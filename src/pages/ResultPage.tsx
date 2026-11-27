@@ -20,6 +20,7 @@ import { PART_LABELS, READING_PARTS } from "@/domain/schema";
 import { CheckIcon, CrossIcon } from "@/components/ui";
 import { TaskCompletionCard } from "@/components/TaskCompletionCard";
 import { VocabularyCapture } from "@/components/VocabularyCapture";
+import { formatPaceDelta, formatSeconds, sessionPace } from "@/domain/pace";
 
 
 function ReviewItem({ item, total, posInGroup }: { item: GradedItem; total: number; posInGroup: number }) {
@@ -107,6 +108,7 @@ export function ResultPage() {
   if (session.status !== "submitted") return <Navigate to={`/sessions/${session.id}`} replace />;
 
   const result = gradeSession(session, answers);
+  const pace = sessionPace(session);
   const retryQuery = new URLSearchParams({
     source: session.source,
     parts: session.parts.join(","),
@@ -163,6 +165,12 @@ export function ResultPage() {
               {result.byPart.map((p) => `Part ${p.part}：${p.correct}/${p.total}`).join("　")}
             </p>
             <p className="score-parts num">作答時間 {formatDuration(activeElapsedMs(session, new Date()))}</p>
+            {pace && (
+              <p className="score-parts num">
+                平均每題 {formatSeconds(pace.secondsPerQuestion)}（估算 {formatSeconds(pace.benchmarkSecondsPerQuestion)}，{formatPaceDelta(pace.deltaRatio)}）
+                {pace.status === "slow" && <strong className="pace-flag">偏慢</strong>}
+              </p>
+            )}
           </div>
         </div>
         <ul className="score-facts">

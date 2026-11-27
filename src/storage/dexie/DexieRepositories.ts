@@ -30,8 +30,10 @@ import type { BankStats, MistakeEntry, Repositories } from "../Repository";
 import type { ToeicDB } from "./db";
 import { createVocabularyRepository } from "./VocabularyRepository";
 import { createListeningRepository } from "./ListeningRepository";
+import { browserStore, createDeviceMeta, type KeyValueStore } from "../device-meta";
 
-export function createDexieRepositories(db: ToeicDB): Repositories {
+export function createDexieRepositories(db: ToeicDB, store: () => KeyValueStore | null = browserStore): Repositories {
+  const deviceMeta = createDeviceMeta(store);
   const withQuestions = async (items: MistakeItem[]): Promise<MistakeEntry[]> => {
     const questionIds = items.map((i) => i.question_id);
     const questions = await db.questions.bulkGet(questionIds);
@@ -444,6 +446,17 @@ export function createDexieRepositories(db: ToeicDB): Repositories {
           await db.listening_sessions.bulkAdd(valid.listening_sessions);
         });
       },
+      async hasStudyData() {
+        const counts = await Promise.all([
+          db.study_plans.count(),
+          db.sessions.count(),
+          db.vocabulary_reviews.count(),
+          db.listening_sessions.count(),
+        ]);
+        return counts.some((n) => n > 0);
+      },
+      lastBackupAt: () => deviceMeta.lastBackupAt(),
+      markBackup: (at) => deviceMeta.markBackup(at),
     },
   };
 }

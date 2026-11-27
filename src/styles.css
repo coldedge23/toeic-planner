@@ -354,6 +354,16 @@ textarea {
   font-size: 12px;
   color: var(--c-muted);
 }
+/* 速度偏慢：文字標示，顏色只是輔助 */
+.pace-flag {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 0 6px;
+  border: 1px solid var(--c-wrong-line);
+  color: var(--c-wrong-line);
+  font-size: 12px;
+  font-weight: 600;
+}
 
 @media (max-width: 767px) {
   .stat-grid {

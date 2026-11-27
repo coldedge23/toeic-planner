@@ -7,6 +7,7 @@ import { repos } from '@/storage';
 import { analyzeWeakness, focusQuestions, type WeaknessMetric } from '@/domain/weakness';
 import { checkAvailability, formatPercent } from '@/domain/exam-engine';
 import { PART_LABELS } from '@/domain/schema';
+import { analyzePace, formatPaceDelta, formatSeconds, PACE_BENCHMARK_SECONDS, PACE_MIN_QUESTIONS } from '@/domain/pace';
 
 const statusLabel = { insufficient: '資料不足', priority: '優先加強', stable: '持續練習' };
 
@@ -20,6 +21,7 @@ export function WeaknessPage() {
   }, []);
   if (!data) return <p className="loading">讀取弱點分析…</p>;
   const analysis = analyzeWeakness(data.records, today, range);
+  const pace = analyzePace(data.records.map(r => r.session), today, range);
   const practice = (metric: WeaknessMetric) => {
     const questions = focusQuestions(data.questions, [metric.part], metric.tag);
     const availability = checkAvailability(questions, [metric.part]);
@@ -51,6 +53,20 @@ export function WeaknessPage() {
       {!analysis.sessions && <p className="notice" role="status">這段期間還沒有已交卷的練習。<Link to="/mock">先完成一次練習</Link>，再回來查看分析。</p>}
     </section>
     <section className="card"><h2>單元分析</h2>{renderTable(analysis.metrics.filter(m => m.tag === null), false)}</section>
+    <section className="card"><h2>答題速度</h2>
+      <p className="card-desc">以已交卷練習的實際作答時間（扣除暫停）除以題數，對照每題估算：Part 5 {PACE_BENCHMARK_SECONDS[5]} 秒、Part 6 {PACE_BENCHMARK_SECONDS[6]} 秒、Part 7 {PACE_BENCHMARK_SECONDS[7]} 秒。估算是練習量參考，不是官方配速。</p>
+      <div className="table-wrap"><table className="table weakness-table">
+        <thead><tr><th scope="col">單元</th><th scope="col">平均每題</th><th scope="col">估算</th><th scope="col">差距</th><th scope="col">場次／題數</th></tr></thead>
+        <tbody>{pace.map(m => <tr key={m.part ?? 'all'}>
+          <th scope="row">{m.part === null ? <>全部場次<br/><span className="field-hint">含混合 Part 模擬考</span></> : PART_LABELS[m.part]}</th>
+          <td className="num" data-label="平均每題">{m.summary ? formatSeconds(m.summary.secondsPerQuestion) : '—'}</td>
+          <td className="num" data-label="估算">{m.summary ? formatSeconds(m.summary.benchmarkSecondsPerQuestion) : m.part === null ? '—' : formatSeconds(PACE_BENCHMARK_SECONDS[m.part])}</td>
+          <td className="num" data-label="差距">{!m.summary ? '—' : m.summary.status === 'insufficient' ? <>{formatPaceDelta(m.summary.deltaRatio)}<br/><span className="field-hint">資料不足</span></> : <>{formatPaceDelta(m.summary.deltaRatio)}{m.summary.status === 'slow' && <strong className="pace-flag">偏慢</strong>}</>}</td>
+          <td className="num" data-label="場次／題數">{m.sessions}／{m.summary?.count ?? 0}</td>
+        </tr>)}</tbody>
+      </table></div>
+      <p className="field-hint">各 Part 只採計整場都是該 Part 的練習；混合 Part 的時間無法拆分，只計入「全部場次」。題數少於 {PACE_MIN_QUESTIONS} 題不判讀快慢；慢於估算超過 10% 標示「偏慢」。作答中離開畫面但未按暫停，時間仍會計入。</p>
+    </section>
     <section className="card"><h2>考點分析</h2><p className="card-desc">優先顯示需要加強、且資料足夠的考點。</p>
       {analysis.metrics.some(m => m.tag !== null) ? renderTable(analysis.metrics.filter(m => m.tag !== null), true) : <p className="notice">尚無可分析的考點。完成練習後，題目有填寫 tags 標籤才會出現在這裡。</p>}
     </section>

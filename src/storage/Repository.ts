@@ -145,6 +145,12 @@ export interface BackupsRepository {
   exportAll(): Promise<Backup>;
   /** 以備份取代目前全部資料；在單一交易中完成，失敗時原資料不變。 */
   importAll(backup: Backup): Promise<void>;
+  /** 是否已有值得備份的學習紀錄（計畫、測驗、單字複習、聽力練習）。 */
+  hasStudyData(): Promise<boolean>;
+  /** 這台裝置上次匯出備份的時間（ISO）；從未匯出或無法讀取為 null。不隨備份還原改變。 */
+  lastBackupAt(): string | null;
+  /** 記錄這台裝置已匯出備份；儲存被封鎖時不報錯。 */
+  markBackup(at: Date): void;
 }
 
 export interface Repositories {

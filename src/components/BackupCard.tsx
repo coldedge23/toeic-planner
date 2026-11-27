@@ -28,10 +28,16 @@ function counts(b: Backup) {
   ] as const;
 }
 
-async function downloadBackup(beforeRestore = false) {
+/** 匯出並下載備份，成功後記錄這台裝置的備份時間。 */
+export async function downloadBackup(beforeRestore = false) {
   const backup = await repos.backups.exportAll();
   const name = beforeRestore ? backupFileName(todayInTaipei()).replace(".json", "_還原前.json") : backupFileName(todayInTaipei());
   downloadText(JSON.stringify(backup, null, 2), name, "application/json");
+  repos.backups.markBackup(new Date());
+}
+
+function lastBackupText(at: string | null) {
+  return at ? `這台裝置上次匯出備份：${exportedAt.format(new Date(at))}` : "這台裝置尚未匯出過備份。";
 }
 
 export function BackupCard({ onRestored }: { onRestored?: () => void | Promise<void> }) {
@@ -40,12 +46,14 @@ export function BackupCard({ onRestored }: { onRestored?: () => void | Promise<v
   const [acknowledged, setAcknowledged] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [lastBackup, setLastBackup] = useState(() => repos.backups.lastBackupAt());
 
   const onExport = async () => {
     setMessage(null);
     try {
       await downloadBackup();
-      setMessage({ kind: "ok", text: "已匯出備份檔" });
+      setLastBackup(repos.backups.lastBackupAt());
+      setMessage({ kind: "ok", text: "已匯出備份檔，請確認檔案已存到雲端硬碟或電腦" });
     } catch (err) {
       console.error(err);
       setMessage({ kind: "err", text: "匯出失敗，請再試一次" });
@@ -71,6 +79,7 @@ export function BackupCard({ onRestored }: { onRestored?: () => void | Promise<v
     setBusy(true);
     try {
       await downloadBackup(true);
+      setLastBackup(repos.backups.lastBackupAt());
       await repos.backups.importAll(preview.backup);
       setPreview(null);
       setMessage({ kind: "ok", text: "已還原備份；還原前資料已另行匯出，請確認下載檔已保存" });
@@ -93,6 +102,7 @@ export function BackupCard({ onRestored }: { onRestored?: () => void | Promise<v
       <p className="card-desc">
         學習紀錄只存在這個瀏覽器。換裝置或清除瀏覽器資料前，請先匯出 JSON 備份。備份不含音訊與圖片檔。
       </p>
+      <p className="field-hint num">{lastBackupText(lastBackup)}</p>
       <div className="actions" style={{ marginTop: 0 }}>
         <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void onExport()}>
           匯出備份
