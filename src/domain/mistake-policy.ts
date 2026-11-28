@@ -1,12 +1,16 @@
 import type { Attempt, MistakeItem } from "./schema";
+import { toTaipeiDate } from "./dates";
 
-/** 連續答對幾次後自動封存 */
+/** 隔天以上連續答對幾次後自動封存 */
 export const MASTERY_STREAK = 2;
 
 /**
  * 依一次交卷的 attempts 更新錯題本（純函式）。呼叫端必須保證同一場交卷只處理一次。
  * - 答錯（含未作答）：沒有錯題就新增；已有則 wrong_count +1、連續答對歸零；已封存者重新啟用
- * - 答對：只影響進行中的錯題，連續答對 +1，達 MASTERY_STREAK 次即封存
+ * - 答對：只影響進行中的錯題。與上次計入（答錯或計入的答對）同一個台北日時不計入、錯題不變；
+ *   隔天以後答對，連續答對 +1，達 MASTERY_STREAK 次即封存
+ * - last_attempt_id 指向「最後一次計入」的作答；lastCountedDates 為其台北日期（依 question_id）。
+ *   沒有日期（舊資料或找不到作答）時照常計入。
  * 回傳需要寫入的錯題（新增或更新）。
  */
 export function applyAttempts(
@@ -14,10 +18,13 @@ export function applyAttempts(
   attempts: readonly Attempt[],
   now: string,
   newId: () => string,
+  lastCountedDates: ReadonlyMap<string, string> = new Map(),
 ): MistakeItem[] {
   const changed = new Map<string, MistakeItem>();
+  const counted = new Map(lastCountedDates);
   for (const a of attempts) {
     const current = changed.get(a.question_id) ?? existing.get(a.question_id);
+    const date = toTaipeiDate(new Date(a.submitted_at));
     if (!a.is_correct) {
       changed.set(a.question_id, {
         id: current?.id ?? newId(),
@@ -31,7 +38,9 @@ export function applyAttempts(
         archived_at: null,
         archive_reason: null,
       });
+      counted.set(a.question_id, date);
     } else if (current && current.state === "active") {
+      if (counted.get(a.question_id) === date) continue; // 同一天重複答對只算一次
       const streak = current.correct_streak + 1;
       const mastered = streak >= MASTERY_STREAK;
       changed.set(a.question_id, {
@@ -43,9 +52,15 @@ export function applyAttempts(
         archived_at: mastered ? now : null,
         archive_reason: mastered ? "mastered" : null,
       });
+      counted.set(a.question_id, date);
     }
   }
   return [...changed.values()];
+}
+
+/** 這筆錯題今天是否已計入過（今天答錯或今天已累積一次答對）；隔天再答對才會累積。 */
+export function countedToday(lastCountedAt: string | null, today: string): boolean {
+  return lastCountedAt !== null && toTaipeiDate(new Date(lastCountedAt)) === today;
 }
 
 /** 清空錯題本：全部改為封存（原因 cleared），可依 archived_at 一次復原。 */

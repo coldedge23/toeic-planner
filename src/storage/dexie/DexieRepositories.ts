@@ -18,7 +18,7 @@ import {
   type Settings,
   type SettingsInput,
 } from "@/domain/schema";
-import { nowIso } from "@/domain/dates";
+import { nowIso, toTaipeiDate } from "@/domain/dates";
 import { gradeSession, pauseSession, resumeSession } from "@/domain/exam-engine";
 import { applyAttempts, clearItems, restoreItem } from "@/domain/mistake-policy";
 import { planImport } from "@/domain/import-validator";
@@ -67,6 +67,7 @@ export function createDexieRepositories(db: ToeicDB, store: () => KeyValueStore 
           group,
           positionInGroup: Math.max(0, order.indexOf(item.question_id)),
           lastWrong: wrong ? { selected_key: wrong.selected_key, submitted_at: wrong.submitted_at } : null,
+          lastCountedAt: attempts.find((a) => a.id === item.last_attempt_id)?.submitted_at ?? null,
         };
       })
       .sort((a, b) => b.item.updated_at.localeCompare(a.item.updated_at));
@@ -327,11 +328,18 @@ export function createDexieRepositories(db: ToeicDB, store: () => KeyValueStore 
           // 錯題本與交卷在同一交易：同一場交卷只會處理一次
           const ids = attempts.map((a) => a.question_id);
           const existing = await db.mistake_items.where("question_id").anyOf(ids).toArray();
+          // 「最後一次計入」的作答日期，用來判斷同一天重複答對不累積
+          const lastIds = existing.flatMap((m) => (m.last_attempt_id ? [m.last_attempt_id] : []));
+          const lastAttempts = lastIds.length ? await db.attempts.bulkGet(lastIds) : [];
+          const lastCountedDates = new Map(
+            lastAttempts.flatMap((a) => (a ? [[a.question_id, toTaipeiDate(new Date(a.submitted_at))] as const] : [])),
+          );
           const updates = applyAttempts(
             new Map(existing.map((m) => [m.question_id, m])),
             attempts,
             iso,
             () => crypto.randomUUID(),
+            lastCountedDates,
           );
           await db.mistake_items.bulkPut(updates.map((m) => MistakeItemSchema.parse(m)));
           return { session: submitted, attempts, alreadySubmitted: false };

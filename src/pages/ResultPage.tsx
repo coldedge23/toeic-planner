@@ -183,7 +183,7 @@ export function ResultPage() {
           <li className="num">
             {wrong === 0 ? (
               session.source === "mistakes" ? (
-                "全部答對，這些錯題的連續答對次數都加一。"
+                "全部答對。和上次計入不在同一天的錯題，連續答對次數加一；同一天重複答對只算一次。"
               ) : (
                 "全部答對，沒有新增錯題。"
               )

@@ -126,6 +126,8 @@ export interface MistakeEntry {
   positionInGroup: number;
   /** 最後一次答錯時的作答；selected_key 為 null 表示未作答 */
   lastWrong: { selected_key: OptionKey | null; submitted_at: string } | null;
+  /** 最後一次計入錯題規則的作答時間（last_attempt_id）；找不到時為 null */
+  lastCountedAt: string | null;
 }
 
 export interface MistakesRepository {

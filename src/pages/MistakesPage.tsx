@@ -5,7 +5,8 @@ import { CheckIcon, CrossIcon, PageHeader, StatCard } from "@/components/ui";
 import { blankNumber, Passage, questionHeading } from "@/components/QuestionParts";
 import { repos } from "@/storage";
 import type { MistakeEntry } from "@/storage/Repository";
-import { MASTERY_STREAK } from "@/domain/mistake-policy";
+import { countedToday, MASTERY_STREAK } from "@/domain/mistake-policy";
+import { useTaipeiToday } from "@/hooks/useTaipeiToday";
 import { PART_LABELS } from "@/domain/schema";
 
 const dateFmt = new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", month: "numeric", day: "numeric" });
@@ -31,7 +32,9 @@ function scrollToActiveBlank(details: HTMLElement) {
 }
 
 function MistakeRow({ entry, onRestore }: { entry: MistakeEntry; onRestore?: () => void }) {
-  const { item, question, group, positionInGroup, lastWrong } = entry;
+  const { item, question, group, positionInGroup, lastWrong, lastCountedAt } = entry;
+  const today = useTaipeiToday();
+  const waitTomorrow = item.state === "active" && countedToday(lastCountedAt, today);
   const archivedLabel =
     item.archive_reason === "mastered" ? `已熟練（連續答對 ${MASTERY_STREAK} 次）` : item.archive_reason === "cleared" ? "清空" : "";
   const picked = lastWrong?.selected_key ?? null;
@@ -53,7 +56,7 @@ function MistakeRow({ entry, onRestore }: { entry: MistakeEntry; onRestore?: () 
             答錯 {item.wrong_count} 次
             {lastWrong && `・最後答錯 ${dateFmt.format(new Date(lastWrong.submitted_at))}`}
             {item.state === "active"
-              ? `・連續答對 ${item.correct_streak}/${MASTERY_STREAK}`
+              ? `・連續答對 ${item.correct_streak}/${MASTERY_STREAK}${waitTomorrow ? "・今天已計入，明天起再答對才累積" : ""}`
               : `・${archivedLabel}・${dateFmt.format(new Date(item.archived_at!))}`}
           </span>
         </summary>
@@ -151,7 +154,7 @@ export function MistakesPage() {
   if (data === undefined) {
     return (
       <>
-        <PageHeader title="錯題本" subtitle={`答錯的題目自動收錄，連續答對 ${MASTERY_STREAK} 次後封存`} />
+        <PageHeader title="錯題本" subtitle={`答錯的題目自動收錄，隔天以上連續答對 ${MASTERY_STREAK} 次後封存`} />
         <p className="loading">讀取中…</p>
       </>
     );
@@ -168,7 +171,7 @@ export function MistakesPage() {
 
   return (
     <>
-      <PageHeader title="錯題本" subtitle={`答錯的題目自動收錄，連續答對 ${MASTERY_STREAK} 次後封存`} />
+      <PageHeader title="錯題本" subtitle={`答錯的題目自動收錄，隔天以上連續答對 ${MASTERY_STREAK} 次後封存`} />
       <div className="stat-grid">
         <StatCard label="待複習錯題" value={data.active.length} unit="題" />
         <StatCard label="已熟練封存" value={mastered} unit="題" />
@@ -183,7 +186,7 @@ export function MistakesPage() {
       <section className="card">
         <h2>錯題重考</h2>
         <p className="card-desc">
-          一般模擬考或錯題重考答對都算一次；答錯會把連續答對次數歸零。封存後再答錯，會重新放回錯題本。
+          一般模擬考或錯題重考答對都會累積，但同一天（台北時間）只算一次，隔天以後再答對才加一；答錯會把連續答對次數歸零。封存後再答錯，會重新放回錯題本。
         </p>
         {lastCleared && (
           <p className="notice notice-warn" role="status">

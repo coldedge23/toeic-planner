@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import Dexie from "dexie";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { applyAttempts, clearItems, MASTERY_STREAK, restoreItem } from "@/domain/mistake-policy";
+import { applyAttempts, clearItems, countedToday, MASTERY_STREAK, restoreItem } from "@/domain/mistake-policy";
 import { backupFileName, parseBackup } from "@/domain/backup-migrations";
 import { buildSession, selectQuestions } from "@/domain/exam-engine";
 import { buildPlanRecords, generatePlanTasks } from "@/domain/planner";
@@ -37,6 +37,26 @@ function run(...results: boolean[]): MistakeItem | undefined {
 }
 
 describe("mistake-policy", () => {
+  it("複習間隔：同一台北日只計一次答對，沒有日期的舊錯題照常計入", () => {
+    const at = (iso: string, ok: boolean): Attempt => ({ ...attempt(ok), submitted_at: iso });
+    const wrong = applyAttempts(new Map(), [at("2026-10-10T02:00:00.000Z", false)], "x", newId)[0];
+    const map = new Map([[Q.id, wrong]]);
+    const dates = new Map([[Q.id, "2026-10-10"]]);
+    // 同日答對：不產生更新
+    expect(applyAttempts(map, [at("2026-10-10T15:59:59.000Z", true)], "x", newId, dates)).toEqual([]);
+    // 隔天（台北 00:00）答對：+1
+    const next = applyAttempts(map, [at("2026-10-10T16:00:00.000Z", true)], "x", newId, dates)[0];
+    expect(next.correct_streak).toBe(1);
+    // 沒有日期（舊資料）：照常計入
+    expect(applyAttempts(map, [at("2026-10-10T03:00:00.000Z", true)], "x", newId)[0].correct_streak).toBe(1);
+  });
+
+  it("countedToday 以台北日判斷", () => {
+    expect(countedToday("2026-10-10T16:00:00.000Z", "2026-10-11")).toBe(true);
+    expect(countedToday("2026-10-10T15:59:59.000Z", "2026-10-11")).toBe(false);
+    expect(countedToday(null, "2026-10-11")).toBe(false);
+  });
+
   it("答對且不在錯題本：不建立錯題", () => {
     expect(run(true)).toBeUndefined();
   });
@@ -113,12 +133,14 @@ describe("Dexie：錯題與備份", () => {
   });
 
   /** 建立一場只含指定題目的測驗並交卷；answers: questionId → 是否答對 */
-  async function takeSession(questions: Question[], correct: (q: Question) => boolean, source: "bank" | "mistakes" = "bank") {
+  const DAY = 86_400_000;
+  /** 建立一場只含指定題目的測驗並交卷；at 為交卷時間（預設 T0） */
+  async function takeSession(questions: Question[], correct: (q: Question) => boolean, source: "bank" | "mistakes" = "bank", at = T0) {
     const items = questions.map((question) => ({
       question,
       group: demoGroups.find((g) => g.id === question.group_id) ?? null,
     }));
-    const s = buildSession({ source, parts: [5, 6, 7], count: items.length, secondsPerQuestion: null }, items, T0, () =>
+    const s = buildSession({ source, parts: [5, 6, 7], count: items.length, secondsPerQuestion: null }, items, at, () =>
       crypto.randomUUID(),
     );
     await repos.sessions.create(s);
@@ -131,7 +153,7 @@ describe("Dexie：錯題與備份", () => {
         elapsedMs: 0,
       });
     }
-    return repos.sessions.submit(s.id, T0);
+    return repos.sessions.submit(s.id, at);
   }
 
   it("交卷自動收錄答錯與未作答的題目；重送不重複計算", async () => {
@@ -150,8 +172,8 @@ describe("Dexie：錯題與備份", () => {
     const target = p6[1];
     const wrongKey = target.correct_key === "A" ? "B" : "A";
     await takeSession([target], () => false);
-    // 之後答對一次：最後答錯的紀錄仍是前一次
-    await takeSession([target], () => true, "mistakes");
+    // 隔天答對一次：最後答錯的紀錄仍是前一次
+    await takeSession([target], () => true, "mistakes", new Date(T0.getTime() + DAY));
     const [entry] = await repos.mistakes.listActive();
     expect(entry.question?.id).toBe(target.id);
     expect(entry.group?.id).toBe(target.group_id);
@@ -160,14 +182,14 @@ describe("Dexie：錯題與備份", () => {
     expect(entry.item.correct_streak).toBe(1);
   });
 
-  it("錯題本出題：錯→對→對後封存；清空可以復原", async () => {
+  it("錯題本出題：錯→隔天對→再隔天對後封存；清空可以復原", async () => {
     const [a, b] = demoQuestions.filter((q) => q.part === 5);
     await takeSession([a, b], () => false);
     const mq = await repos.mistakes.activeQuestions();
     expect(mq.map((q) => q.id).sort()).toEqual([a.id, b.id].sort());
 
-    await takeSession([a], () => true, "mistakes");
-    await takeSession([a], () => true, "mistakes");
+    await takeSession([a], () => true, "mistakes", new Date(T0.getTime() + DAY));
+    await takeSession([a], () => true, "mistakes", new Date(T0.getTime() + 2 * DAY));
     expect((await repos.mistakes.listArchived()).map((e) => e.item.question_id)).toEqual([a.id]);
     expect(await repos.mistakes.countActive()).toBe(1);
 
@@ -182,6 +204,39 @@ describe("Dexie：錯題與備份", () => {
     const archived = await repos.mistakes.listArchived();
     await repos.mistakes.restore(archived[0].item.id);
     expect(await repos.mistakes.countActive()).toBe(2);
+  });
+
+  it("同一天重複答對只算一次；跨台北日界線才累積，備份還原後仍可判斷", async () => {
+    const [a] = demoQuestions.filter((q) => q.part === 5);
+    // 台北 10-10 10:00 答錯
+    await takeSession([a], () => false);
+    // 同一天 23:59:59 答對：不累積
+    await takeSession([a], () => true, "mistakes", new Date("2026-10-10T15:59:59.000Z"));
+    let [entry] = await repos.mistakes.listActive();
+    expect(entry.item.correct_streak).toBe(0);
+    expect(entry.lastCountedAt).toBe(T0.toISOString());
+
+    // 還原到新資料庫後，隔天 00:00 答對：累積 1
+    const backup = await repos.backups.exportAll();
+    const other = new ToeicDB(`test-${crypto.randomUUID()}`);
+    try {
+      const restored = createDexieRepositories(other);
+      await restored.backups.importAll(backup);
+      repos = restored;
+      await takeSession([a], () => true, "mistakes", new Date("2026-10-10T16:00:00.000Z"));
+      [entry] = await repos.mistakes.listActive();
+      expect(entry.item.correct_streak).toBe(1);
+      // 同一天再答對：仍為 1，不封存
+      await takeSession([a], () => true, "mistakes", new Date("2026-10-11T08:00:00.000Z"));
+      [entry] = await repos.mistakes.listActive();
+      expect(entry.item.correct_streak).toBe(1);
+      // 同一天答錯：歸零
+      await takeSession([a], () => false, "mistakes", new Date("2026-10-11T09:00:00.000Z"));
+      [entry] = await repos.mistakes.listActive();
+      expect(entry.item).toMatchObject({ correct_streak: 0, wrong_count: 2 });
+    } finally {
+      await other.delete();
+    }
   });
 
   it("錯題本只出錯題：同題組其他題不會跟著出，但會附上文章", () => {
