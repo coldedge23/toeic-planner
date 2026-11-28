@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { PageHeader } from '@/components/ui';
 import { repos } from '@/storage';
 import { listeningMistakes, listeningScore, practiceQuestions } from '@/domain/listening';
-import { listeningPackKey, playlistFor, questionsInPack, sessionPack, type ListeningDownloadStatus, type ListeningPack } from '@/domain/listening-packs';
+import { firstPackWithMistakes, listeningPackKey, playlistFor, questionsInPack, sessionPack, type ListeningDownloadStatus, type ListeningPack } from '@/domain/listening-packs';
 import type { ListeningKey, ListeningQuestion, ListeningSession } from '@/domain/schema';
 import { toTaipeiDate } from '@/domain/dates';
 import { useTaipeiToday } from '@/hooks/useTaipeiToday';
@@ -15,6 +15,9 @@ const cacheLabel = (status?: ListeningDownloadStatus) => !status ? '檢查下載
 
 export function ListeningPage() {
   const today = useTaipeiToday();
+  // 今日頁「練習聽力錯題」帶入 ?source=mistakes：預選含錯題的題包與錯題來源。
+  const [searchParams] = useSearchParams();
+  const wantsMistakes = searchParams.get('source') === 'mistakes';
   const [questions, setQuestions] = useState<ListeningQuestion[]>([]);
   const [packs, setPacks] = useState<ListeningPack[]>([]);
   const [selectedKey, setSelectedKey] = useState('');
@@ -56,7 +59,9 @@ export function ListeningPage() {
       setQuestions(qs); setPacks(catalog); setRecords(rows);
       const active = rows.find(s => s.status === 'in_progress') ?? null;
       update(active);
-      setSelectedKey(listeningPackKey(active && sessionPack(active, catalog) || catalog[0]));
+      const mistakePack = !active && wantsMistakes ? firstPackWithMistakes(catalog, qs, listeningMistakes(rows)) : null;
+      setSelectedKey(listeningPackKey(active && sessionPack(active, catalog) || mistakePack || catalog[0]));
+      if (mistakePack) { setMode('answer'); setSource('mistakes'); }
       const statuses = await Promise.all(catalog.map(async p => [listeningPackKey(p), await repos.listening.audio.status(listeningPackKey(p))] as const));
       const legacy = await repos.listening.audio.legacyStatus();
       if (alive) { setCacheStates(Object.fromEntries(statuses)); setLegacyCache(legacy); }

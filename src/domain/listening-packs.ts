@@ -32,3 +32,16 @@ export function matchesPlaylist(session: ListeningSession, playlist: ListeningPl
   return session.question_snapshot.length === playlist.ids.length && session.question_snapshot.every((q, i) =>
     q.id === playlist.ids[i] && versions.some(ref => ref.id === q.id && ref.version === q.version));
 }
+
+/** 第一個含有錯題的題包；從今日頁「練習聽力錯題」進入時預選。 */
+export function firstPackWithMistakes(packs: readonly ListeningPack[], questions: readonly ListeningQuestion[], wrongIds: ReadonlySet<string>): ListeningPack | null {
+  return packs.find(p => questionsInPack(questions, p).some(q => wrongIds.has(q.id))) ?? null;
+}
+
+/**
+ * 是否需要提醒下載離線音訊：瀏覽器可保存，且沒有任何一包（含舊版整包）完整下載。
+ * 瀏覽器無法保存時不提醒，避免要求做不到的事。
+ */
+export function needsOfflineAudio(statuses: readonly ListeningDownloadStatus[]): boolean {
+  return statuses.some(s => s.available) && !statuses.some(s => s.ready);
+}

@@ -1,4 +1,5 @@
 import { ListeningSessionSchema, type ListeningQuestion, type ListeningSession } from './schema';
+import { toTaipeiDate } from './dates';
 
 export function validateListeningSession(input: unknown): ListeningSession {
   const s = ListeningSessionSchema.parse(input);
@@ -31,6 +32,28 @@ export function listeningMistakes(sessions: readonly ListeningSession[]): Set<st
     if (q && (!latest.has(q.id) || latest.get(q.id)!.at < a.answered_at)) latest.set(q.id, { at: a.answered_at, wrong: a.selected !== q.correct_key });
   }
   return new Set([...latest].filter(([, v]) => v.wrong).map(([id]) => id));
+}
+
+export interface ListeningTodaySummary {
+  /** 今日（台北）作答題數與答對數；連續收聽不計 */
+  answered: number;
+  correct: number;
+  /** 進行中的練習（最多一場）；position 為已完成題數 */
+  inProgress: { mode: ListeningSession['mode']; position: number; total: number } | null;
+  /** 最近一次作答仍答錯的題數，與聽力頁「待複習錯題」相同 */
+  mistakes: number;
+}
+
+/** 今日頁聽力卡片的摘要；計算方式與聽力頁的今日紀錄、錯題一致。 */
+export function listeningTodaySummary(sessions: readonly ListeningSession[], today: string): ListeningTodaySummary {
+  const todays = listeningScore(sessions.map(s => ({ ...s, answers: s.answers.filter(a => toTaipeiDate(new Date(a.answered_at)) === today) })));
+  const active = sessions.find(s => s.status === 'in_progress');
+  return {
+    answered: todays.total,
+    correct: todays.correct,
+    inProgress: active ? { mode: active.mode, position: active.position, total: active.question_snapshot.length } : null,
+    mistakes: listeningMistakes(sessions).size,
+  };
 }
 
 export function practiceQuestions(questions: readonly ListeningQuestion[], minutes: 5 | 10 | 15, random: () => number = Math.random) {

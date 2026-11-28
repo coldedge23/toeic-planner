@@ -9,6 +9,7 @@ import { PHASE_LABELS } from "@/domain/planner";
 import { catchUpSuggestion, computeTodayStats } from "@/domain/progress";
 import { DailyVocabularyCard } from "@/components/DailyVocabularyCard";
 import { BackupReminderCard } from "@/components/BackupReminderCard";
+import { ListeningTodayCard } from "@/components/ListeningTodayCard";
 
 export function TodayPage() {
   const daysToExam = useDaysToExam();
@@ -47,7 +48,7 @@ export function TodayPage() {
         </div>
         <BackupReminderCard />
         <DailyVocabularyCard />
-        <section className="card"><h2>通勤聽力</h2><p className="card-desc">用 5／10／15 分鐘練習 Part 2；搭車作答或連續收聽。</p><Link className="btn btn-primary" to="/listening">開始聽力練習</Link></section>
+        <ListeningTodayCard />
         <section className="card">
           <h2>今日任務</h2>
           <p className="notice">
@@ -88,7 +89,7 @@ export function TodayPage() {
 
       <BackupReminderCard />
       <DailyVocabularyCard />
-      <section className="card"><h2>通勤聽力</h2><p className="card-desc">用 5／10／15 分鐘練習 Part 2；搭車作答或連續收聽。</p><Link className="btn btn-primary" to="/listening">開始聽力練習</Link></section>
+      <ListeningTodayCard />
       <section className="card">
         <h2>
           今日任務
