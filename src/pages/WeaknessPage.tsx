@@ -7,6 +7,7 @@ import { repos } from '@/storage';
 import { analyzeWeakness, focusQuestions, type WeaknessMetric } from '@/domain/weakness';
 import { checkAvailability, formatPercent } from '@/domain/exam-engine';
 import { PART_LABELS } from '@/domain/schema';
+import { WeeklyTrendCard } from '@/components/WeeklyTrendCard';
 import { analyzePace, formatPaceDelta, formatSeconds, PACE_BENCHMARK_SECONDS, PACE_MIN_QUESTIONS } from '@/domain/pace';
 
 const statusLabel = { insufficient: '資料不足', priority: '優先加強', stable: '持續練習' };
@@ -52,6 +53,7 @@ export function WeaknessPage() {
       <p className="field-hint">同一題跨場重考會重複計入；未作答計為答錯。每題可有多個考點，各考點題數不可相加。分析使用作答當時的題目標籤，練習使用目前已審核題庫；Part 6／7 會包含同篇的其他題目。</p>
       {!analysis.sessions && <p className="notice" role="status">這段期間還沒有已交卷的練習。<Link to="/mock">先完成一次練習</Link>，再回來查看分析。</p>}
     </section>
+    <WeeklyTrendCard today={today} records={data.records} />
     <section className="card"><h2>單元分析</h2>{renderTable(analysis.metrics.filter(m => m.tag === null), false)}</section>
     <section className="card"><h2>答題速度</h2>
       <p className="card-desc">以已交卷練習的實際作答時間（扣除暫停）除以題數，對照每題估算：Part 5 {PACE_BENCHMARK_SECONDS[5]} 秒、Part 6 {PACE_BENCHMARK_SECONDS[6]} 秒、Part 7 {PACE_BENCHMARK_SECONDS[7]} 秒。估算是練習量參考，不是官方配速。</p>

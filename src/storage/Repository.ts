@@ -176,6 +176,8 @@ export interface VocabularyRepository {
   update(wordId: string, input: VocabularyInput, expectedUpdatedAt: string): Promise<void>;
   settings(): Promise<VocabularySettings>;
   saveSettings(limits: Pick<VocabularySettings, "review_limit" | "new_limit">): Promise<void>;
+  /** since（含）以後每次單字複習的台北日期，供每週趨勢統計。 */
+  reviewDates(since: string): Promise<string[]>;
   daily(today: string): Promise<{ queue: VocabularyWord[]; due: number; fresh: number; reviewedToday: number }>;
   review(input: { wordId: string; rating: VocabularyRating; reviewId: string; expectedUpdatedAt: string; now: Date }): Promise<VocabularyReview>;
 }

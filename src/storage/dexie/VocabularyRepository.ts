@@ -68,6 +68,9 @@ export function createVocabularyRepository(db: ToeicDB): VocabularyRepository {
     async saveSettings(limits) {
       await db.vocabulary_settings.put(VocabularySettingsSchema.parse({ id: "daily", updated_at: nowIso(), ...limits }));
     },
+    async reviewDates(since) {
+      return (await db.vocabulary_reviews.where("date").aboveOrEqual(since).toArray()).map((r) => r.date);
+    },
     async daily(today) {
       z.iso.date().parse(today);
       return db.transaction("r", db.vocabulary_words, db.vocabulary_reviews, db.vocabulary_settings, async () =>

@@ -354,6 +354,20 @@ textarea {
   font-size: 12px;
   color: var(--c-muted);
 }
+/* 每週趨勢圖例：線型（實線／虛線）＋文字，不只靠顏色 */
+.trend-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin: 8px 0 4px;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  color: var(--c-text);
+}
+.trend-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.trend-swatch { flex: none; }
+
 /* 速度偏慢：文字標示，顏色只是輔助 */
 .pace-flag {
   display: inline-block;
@@ -845,6 +859,8 @@ a.btn {
 }
 .chart-box {
   margin: 4px 0 12px;
+  /* 視窗變窄（例如手機旋轉）時，殘留的提示框不會撐出水平捲軸 */
+  overflow: hidden;
 }
 
 .session-bar {
